@@ -13,6 +13,11 @@ export default defineConfig({
       '/dashboard': {
         target: 'http://localhost:8000',
         changeOrigin: true,
+      },
+      '/websocket': {
+        target: 'ws://localhost:8000',
+        ws: true,
+        changeOrigin: true,
       }
     }
   }

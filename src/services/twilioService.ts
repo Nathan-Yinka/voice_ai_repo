@@ -1,5 +1,6 @@
 import { Device } from '@twilio/voice-sdk';
 import type { TwilioTokenRequest, TwilioTokenResponse } from '../types/twilio';
+import API_CONFIG from '../config/apiConfig';
 
 class TwilioService {
   private device: Device | null = null;
@@ -8,14 +9,11 @@ class TwilioService {
   private onConnect?: (call: any) => void;
   private onDisconnect?: () => void;
   private onError?: (err: any) => void;
-  private statusCheckInterval: number | null = null;
   private handlersBound: boolean = false;
 
   async fetchToken(companyId: string): Promise<TwilioTokenResponse> {
     try {
-      console.log(`[TwilioService] Fetching token for company: ${companyId}`);
-      
-      const response = await fetch('https://voice.dev.oxypu.com/twilio/token', {
+      const response = await fetch(API_CONFIG.TWILIO_TOKEN_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -26,30 +24,23 @@ class TwilioService {
         } as TwilioTokenRequest)
       });
 
-      console.log(`[TwilioService] Token response status: ${response.status}`);
-
       if (!response.ok) {
         const errorData = await response.json();
         throw new Error(errorData.detail || 'Failed to get token');
       }
 
       const tokenData = await response.json() as TwilioTokenResponse;
-      console.log('[TwilioService] Token received successfully');
       return tokenData;
 
     } catch (error) {
-      console.error('[TwilioService] Token fetch failed:', error);
       throw error;
     }
   }
 
   async initialize(companyId: string): Promise<void> {
     try {
-      console.log(`[TwilioService] Initializing for company: ${companyId}`);
-
       // Fetch token
       this.token = await this.fetchToken(companyId);
-      console.log('[TwilioService] Token received, SIP:', this.token.sip_number);
 
       // Create Twilio Device
       // If an existing device exists, destroy it first to avoid double listeners
@@ -59,283 +50,74 @@ class TwilioService {
         this.handlersBound = false;
       }
       this.device = new Device(this.token.access_token, {
-        logLevel: 1
+        logLevel: 0 // Silent - no console logs
       });
 
       // Set up event handlers
       this.setupEventHandlers();
 
-      console.log('[TwilioService] Initialization complete');
+      // Register the device (required for making calls)
+      // Note: For outbound calls, registration is optional but recommended
+      // The device will auto-register when connect() is called if not already registered
 
     } catch (error) {
-      console.error('[TwilioService] Initialization failed:', error);
       throw error;
     }
   }
 
   private setupEventHandlers(): void {
     if (!this.device) return;
-    if (this.handlersBound) return; // prevent duplicate bindings
-
-    this.device.on('ready', () => {
-      console.log('[TwilioService] Device ready');
-    });
+    if (this.handlersBound) return;
 
     this.device.on('error', (error: any) => {
-      console.error('[TwilioService] Device error:', error);
       if (this.onError) this.onError(error);
     });
 
-    this.device.on('connect', (call: any) => {
-      console.log('[TwilioService] Call connected');
-      this.currentCall = call;
-      
-      // Helper to handle call end consistently
-      const handleCallEnd = (eventName: string) => {
-        console.log(`[TwilioService] Call ended via ${eventName}`);
-        // Clear status monitoring
-        if (this.statusCheckInterval !== null) {
-          clearInterval(this.statusCheckInterval);
-          this.statusCheckInterval = null;
-        }
-        this.currentCall = null;
-        if (this.onDisconnect) {
-          console.log('[TwilioService] Firing onDisconnect callback');
-          // Use setTimeout to ensure state updates happen after event processing
-          setTimeout(() => {
-            console.log('[TwilioService] Executing onDisconnect callback');
-            this.onDisconnect!();
-          }, 100);
-        } else {
-          console.warn('[TwilioService] onDisconnect callback is not set!');
-        }
-      };
-      
-      // Monitor call status aggressively to catch remote disconnects
-      // When remote party hangs up, Twilio logs show "disconnected-by-remote" but event might not fire
-      // Clear any prior interval before setting a new one
-      if (this.statusCheckInterval !== null) {
-        clearInterval(this.statusCheckInterval);
-        this.statusCheckInterval = null;
-      }
-      // Try multiple ways to read call status (Twilio SDK might use different properties)
-      const getCallStatus = (callObj: any): string => {
-        return callObj?.status || 
-               callObj?.state || 
-               callObj?.callSid ? 'active' : 'unknown';
-      };
-      
-      let lastStatus = getCallStatus(call);
-      let consecutiveClosedChecks = 0;
-      
-      this.statusCheckInterval = window.setInterval(() => {
-        // If call reference is lost, it likely means the call disconnected
-        if (!this.currentCall) {
-          console.log('[TwilioService] Status check: currentCall is null, assuming disconnected');
-          if (this.statusCheckInterval !== null) {
-            clearInterval(this.statusCheckInterval);
-            this.statusCheckInterval = null;
-          }
-          // Fire disconnect callback since call is gone
-          if (this.onDisconnect) {
-            this.onDisconnect();
-          }
-          return;
-        }
-        
-        // Check if call object has been invalidated (check for disconnect method existence)
-        try {
-          if (typeof this.currentCall.disconnect !== 'function' && typeof this.currentCall.getDirection !== 'function') {
-            console.log('[TwilioService] Status check: call object invalidated, assuming disconnected');
-            if (this.statusCheckInterval !== null) {
-              clearInterval(this.statusCheckInterval);
-              this.statusCheckInterval = null;
-            }
-            this.currentCall = null;
-            if (this.onDisconnect) {
-              this.onDisconnect();
-            }
-            return;
-          }
-        } catch (e) {
-          // Call object might throw when accessing properties if it's been cleaned up
-          console.log('[TwilioService] Status check: call object access error, assuming disconnected', e);
-          if (this.statusCheckInterval !== null) {
-            clearInterval(this.statusCheckInterval);
-            this.statusCheckInterval = null;
-          }
-          this.currentCall = null;
-          if (this.onDisconnect) {
-            this.onDisconnect();
-          }
-          return;
-        }
-        
-        // Check status from the call object directly using multiple property names
-        let currentStatus: string;
-        try {
-          currentStatus = getCallStatus(this.currentCall);
-        } catch (e) {
-          // If we can't read status, call might be disconnected
-          console.log('[TwilioService] Status check: cannot read call status, assuming disconnected', e);
-          if (this.statusCheckInterval !== null) {
-            clearInterval(this.statusCheckInterval);
-            this.statusCheckInterval = null;
-          }
-          this.currentCall = null;
-          if (this.onDisconnect) {
-            this.onDisconnect();
-          }
-          return;
-        }
-        
-        const isCallEnded = currentStatus === 'closed' || 
-                           currentStatus === 'disconnected' || 
-                           currentStatus === 'completed' || 
-                           currentStatus === 'failed' ||
-                           currentStatus === 'busy' || 
-                           currentStatus === 'no-answer' ||
-                           currentStatus === 'canceled' ||
-                           currentStatus === 'cancelled';
-        
-        // If status indicates call ended, trigger disconnect immediately
-        if (isCallEnded) {
-          console.log(`[TwilioService] Call ended detected via status check: ${currentStatus}`);
-          // Clear interval first
-          if (this.statusCheckInterval !== null) {
-            clearInterval(this.statusCheckInterval);
-            this.statusCheckInterval = null;
-          }
-          // Reset state and fire callback immediately (no delay needed since we detected it via polling)
-          this.currentCall = null;
-          if (this.onDisconnect) {
-            console.log('[TwilioService] Firing onDisconnect callback from status polling');
-            this.onDisconnect();
-          } else {
-            console.warn('[TwilioService] onDisconnect callback is not set (from status polling)!');
-          }
-          return;
-        }
-        
-        // Additional check: Try calling a method that would fail if call is disconnected
-        // This catches cases where status hasn't updated but call is actually dead
-        try {
-          const direction = this.currentCall.direction;
-          const callSid = this.currentCall.parameters?.CallSid;
-          // If these are suddenly undefined/null, call might be ending
-          if (!direction && !callSid && lastStatus !== 'unknown') {
-            console.log('[TwilioService] Status check: call properties lost, assuming disconnected');
-            if (this.statusCheckInterval !== null) {
-              clearInterval(this.statusCheckInterval);
-              this.statusCheckInterval = null;
-            }
-            this.currentCall = null;
-            if (this.onDisconnect) {
-              this.onDisconnect();
-            }
-            return;
-          }
-        } catch (e) {
-          // If accessing properties throws, call is likely disconnected
-          console.log('[TwilioService] Status check: call property access error, assuming disconnected', e);
-          if (this.statusCheckInterval !== null) {
-            clearInterval(this.statusCheckInterval);
-            this.statusCheckInterval = null;
-          }
-          this.currentCall = null;
-          if (this.onDisconnect) {
-            this.onDisconnect();
-          }
-          return;
-        }
-        
-        // Also check if status changed (for logging)
-        if (currentStatus !== lastStatus) {
-          console.log(`[TwilioService] Call status changed: ${lastStatus} -> ${currentStatus}`);
-          lastStatus = currentStatus;
-        }
-        
-        // Additional check: if we can't read status but call seems inactive, try to detect
-        // Some edge cases where status might be undefined but call is actually disconnected
-        if (currentStatus === 'unknown' && this.currentCall.isMuted === undefined && this.currentCall.mute === undefined) {
-          consecutiveClosedChecks++;
-          // After 3 consecutive checks with no valid status, assume disconnected
-          if (consecutiveClosedChecks >= 3) {
-            console.log('[TwilioService] Call appears disconnected (no valid status after checks)');
-            handleCallEnd('status-unknown-disconnected');
-          }
-        } else {
-          consecutiveClosedChecks = 0;
-        }
-      }, 50); // Check every 50ms for very fast response to remote hangups
-      
-      // Attach comprehensive listeners directly to the Call object
-      // These catch all disconnect scenarios: manual hangup, remote hangup, network errors, etc.
-      
-      // Primary disconnect handler - should fire when remote hangs up
-      call.on('disconnect', () => {
-        console.log('[TwilioService] Call disconnect event fired');
-        handleCallEnd('disconnect-event');
-      });
-      
-      call.on('cancel', () => {
-        console.log('[TwilioService] Call cancel event fired');
-        handleCallEnd('cancel-event');
-      });
-      
-      call.on('reject', () => {
-        console.log('[TwilioService] Call reject event fired');
-        handleCallEnd('reject-event');
-      });
-      
-      // Listen for any error that might indicate disconnection
-      call.on('error', (error: any) => {
-        console.error('[TwilioService] Call error event:', error);
-        // Some errors indicate the call ended
-        if (error && (error.message?.includes('disconnect') || error.code === 31005)) {
-          handleCallEnd('call-error');
-        }
-      });
-      
-      // Listen for status changes - when remote hangs up, status changes
-      call.on('warning', (name: string, data: any) => {
-        console.warn('[TwilioService] Call warning:', name, data);
-        // Some warnings might indicate call ending
-        if (data && (data.message?.includes('ended') || data.message?.includes('disconnect'))) {
-          handleCallEnd('warning');
-        }
-      });
-      
-      // Listen for audio events that might indicate call state changes
-      call.on('mute', () => {
-        console.log('[TwilioService] Call muted');
-      });
-      
-      call.on('unmute', () => {
-        console.log('[TwilioService] Call unmuted');
-      });
-      
-      if (this.onConnect) this.onConnect(call);
-    });
-
-    // Device-level disconnect (backup, in case call object events don't fire)
-    this.device.on('disconnect', () => {
-      console.log('[TwilioService] Device disconnected');
-      // Clear status monitoring
-      if (this.statusCheckInterval !== null) {
-        clearInterval(this.statusCheckInterval);
-        this.statusCheckInterval = null;
-      }
-      this.currentCall = null;
-      if (this.onDisconnect) {
-        // Use setTimeout to ensure state updates happen after event processing
-        setTimeout(() => {
-          this.onDisconnect!();
-        }, 100);
-      }
-    });
-
     this.handlersBound = true;
+  }
+
+  private attachCallListeners(call: any): void {
+    if (!call) return;
+
+    let acceptFired = false;
+
+    // Helper to handle call end consistently
+    const handleCallEnd = () => {
+            this.currentCall = null;
+            if (this.onDisconnect) {
+              this.onDisconnect();
+            }
+    };
+
+    // Listen for when call is accepted/answered (picked up)
+    call.on('accept', () => {
+      if (!acceptFired && this.onConnect) {
+        acceptFired = true;
+        this.onConnect(call);
+      }
+    });
+
+    // Listen for when call is disconnected
+    call.on('disconnect', () => {
+      handleCallEnd();
+    });
+
+    // Listen for when call is cancelled
+    call.on('cancel', () => {
+      handleCallEnd();
+    });
+
+    // Listen for when call is rejected
+    call.on('reject', () => {
+      handleCallEnd();
+    });
+
+    // Listen for call errors
+    call.on('error', (error: any) => {
+      if (error && (error.message?.includes('disconnect') || error.code === 31005)) {
+        handleCallEnd();
+      }
+    });
   }
 
   async makeCall(customerPhone: string, fromNumber: string): Promise<void> {
@@ -343,47 +125,132 @@ class TwilioService {
       throw new Error('Twilio device not initialized');
     }
 
-    if (this.currentCall) {
-      throw new Error('Another call is already in progress');
+    // Check device state - wait for device to be ready if needed
+    if (this.device.state === 'destroyed') {
+      throw new Error('Twilio device has been destroyed. Please reinitialize.');
     }
 
-    try {
-      console.log(`[TwilioService] Making call to ${customerPhone} from ${fromNumber}`);
+    // Wait for device to be ready (if not already)
+    // The device should be ready after initialization, but we check anyway
+    if (this.device.state === 'unregistered') {
+      // Device is unregistered, but that's OK for outbound calls
+      // The connect() call will handle registration automatically
+    }
 
-      // Start the call - listeners will be attached in the Device 'connect' event
-      // The connect event is the reliable way to get the Call object
-      this.device.connect({
+    // Ensure any previous call is fully cleaned up
+    if (this.currentCall) {
+      try {
+        if (typeof this.currentCall.disconnect === 'function') {
+          this.currentCall.disconnect();
+        }
+      } catch (e) {
+        // Ignore disconnect errors
+      }
+      this.currentCall = null;
+    }
+
+    // Also ensure device has no active calls
+    try {
+      if (this.device && typeof this.device.disconnectAll === 'function') {
+        this.device.disconnectAll();
+      }
+    } catch (e) {
+      // Ignore disconnect errors
+    }
+
+    // Small delay to ensure cleanup completes
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    try {
+      // Validate phone number format
+      if (!customerPhone || !customerPhone.trim()) {
+        throw new Error('Phone number is required');
+      }
+
+      // Device.connect() returns a Promise<Call>
+      // We await it to get the Call object directly
+      const call = await this.device.connect({
         params: {
-          To: customerPhone,
-          From: fromNumber
+          To: customerPhone.trim(),
+          From: fromNumber.trim()
         }
       });
 
-      // Note: We don't set currentCall here because device.connect() may return a Promise
-      // The Device 'connect' event will fire with the actual Call object, and we'll
-      // attach listeners there (in setupEventHandlers)
+      // Store the call reference
+      this.currentCall = call;
 
-    } catch (error) {
-      console.error('[TwilioService] Failed to make call:', error);
+      // Attach event listeners to the Call object
+      this.attachCallListeners(call);
+    } catch (error: any) {
       this.currentCall = null;
-      throw error;
+      
+      // Extract meaningful error message
+      let errorMessage = 'Failed to make call';
+      let errorCode: number | null = null;
+      
+      // Handle Twilio SDK error structure: { payload: { error: { code, message } }, type, version }
+      if (error?.payload?.error) {
+        errorCode = error.payload.error.code;
+        errorMessage = error.payload.error.message || 'Unknown Twilio error';
+      } else if (error?.error) {
+        // Alternative structure: { error: { code, message } }
+        errorCode = error.error.code;
+        errorMessage = error.error.message || 'Unknown Twilio error';
+      } else if (error instanceof Error) {
+        errorMessage = error.message || error.toString() || 'Unknown error';
+      } else if (typeof error === 'string') {
+        errorMessage = error;
+      } else if (error && typeof error === 'object') {
+        // Check for common error properties
+        if (error.message && typeof error.message === 'string') {
+          errorMessage = error.message;
+          errorCode = error.code;
+        } else if (error.code) {
+          // Twilio error codes
+          const codeMessage = error.message || error.toString() || 'Unknown error';
+          errorCode = error.code;
+          errorMessage = codeMessage;
+        } else if (error.name) {
+          errorMessage = `${error.name}: ${error.message || error.toString() || 'Unknown error'}`;
+        } else if (error.toString && typeof error.toString === 'function') {
+          errorMessage = error.toString();
+        } else {
+          // Last resort - try to stringify, but handle circular references
+          try {
+            errorMessage = JSON.stringify(error);
+          } catch (e) {
+            errorMessage = 'Unknown error occurred';
+          }
+        }
+      } else {
+        errorMessage = String(error) || 'Unknown error';
+      }
+      
+      // Ensure we have a valid error message
+      if (!errorMessage || errorMessage === 'undefined' || errorMessage === 'null' || errorMessage.trim() === '') {
+        errorMessage = 'Failed to make call. The device may not be ready or there was a connection issue.';
+      }
+      
+      // Format error message with code if available
+      if (errorCode) {
+        errorMessage = `[${errorCode}] ${errorMessage}`;
+      }
+      
+      // If JWT is invalid, suggest re-initializing
+      if (errorCode === 31204 || errorMessage.includes('JWT is invalid') || errorMessage.includes('JWT')) {
+        errorMessage += '. The token may have expired. Please try again or refresh the page.';
+      }
+      
+      throw new Error(errorMessage);
     }
   }
 
   hangupCall(): void {
-      console.log('[TwilioService] Hanging up call');
-    
-    // Clear status monitoring
-    if (this.statusCheckInterval !== null) {
-      clearInterval(this.statusCheckInterval);
-      this.statusCheckInterval = null;
-    }
-    
     if (this.currentCall && typeof this.currentCall.disconnect === 'function') {
       try {
       this.currentCall.disconnect();
       } catch (e) {
-        console.warn('[TwilioService] currentCall.disconnect warning:', e);
+        // Ignore disconnect errors
       }
       this.currentCall = null;
     }
@@ -392,7 +259,7 @@ class TwilioService {
       try {
         this.device.disconnectAll();
       } catch (e) {
-        console.warn('[TwilioService] disconnectAll warning:', e);
+        // Ignore disconnect errors
       }
     }
   }
@@ -409,18 +276,128 @@ class TwilioService {
     return this.currentCall;
   }
 
-  destroy(): void {
-    // Clear status monitoring
-    if (this.statusCheckInterval !== null) {
-      clearInterval(this.statusCheckInterval);
-      this.statusCheckInterval = null;
+  // Call control methods
+
+  /**
+   * Mute or unmute the current call
+   * @param shouldMute - true to mute, false to unmute. Defaults to true.
+   */
+  muteCall(shouldMute: boolean = true): void {
+    if (this.currentCall && typeof this.currentCall.mute === 'function') {
+      try {
+        this.currentCall.mute(shouldMute);
+      } catch (e) {
+        throw new Error('Failed to mute/unmute call');
+      }
+    } else {
+      throw new Error('No active call to mute');
     }
-    
+  }
+
+  /**
+   * Check if the current call is muted
+   * @returns true if muted, false otherwise
+   */
+  isCallMuted(): boolean {
+    if (this.currentCall && typeof this.currentCall.isMuted === 'function') {
+      try {
+        return this.currentCall.isMuted();
+      } catch (e) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Send DTMF digits (for dialing numbers during a call)
+   * @param digits - String of digits to send (e.g., "1234" or "w" for wait, "p" for pause)
+   */
+  sendDigits(digits: string): void {
+    if (this.currentCall && typeof this.currentCall.sendDigits === 'function') {
+      try {
+        this.currentCall.sendDigits(digits);
+      } catch (e) {
+        throw new Error('Failed to send digits');
+      }
+    } else {
+      throw new Error('No active call to send digits');
+    }
+  }
+
+  /**
+   * Get the local media stream (your microphone)
+   * @returns MediaStream or undefined
+   */
+  getLocalStream(): MediaStream | undefined {
+    if (this.currentCall && typeof this.currentCall.getLocalStream === 'function') {
+      try {
+        return this.currentCall.getLocalStream();
+      } catch (e) {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Get the remote media stream (other party's audio)
+   * @returns MediaStream or undefined
+   */
+  getRemoteStream(): MediaStream | undefined {
+    if (this.currentCall && typeof this.currentCall.getRemoteStream === 'function') {
+      try {
+        return this.currentCall.getRemoteStream();
+      } catch (e) {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Get the current call status
+   * @returns Call status string (pending, connecting, ringing, open, closed, etc.)
+   */
+  getCallStatus(): string {
+    if (this.currentCall && typeof this.currentCall.status === 'function') {
+      try {
+        return this.currentCall.status();
+      } catch (e) {
+        return 'unknown';
+      }
+    }
+    return 'unknown';
+  }
+
+  /**
+   * Get the call direction (incoming or outgoing)
+   * @returns 'INCOMING' or 'OUTGOING'
+   */
+  getCallDirection(): string | null {
+    if (this.currentCall && this.currentCall.direction) {
+      return this.currentCall.direction;
+    }
+    return null;
+  }
+
+  /**
+   * Get the call SID (unique identifier for the call)
+   * @returns Call SID string or null
+   */
+  getCallSid(): string | null {
+    if (this.currentCall && this.currentCall.parameters) {
+      return this.currentCall.parameters.CallSid || null;
+    }
+    return null;
+  }
+
+  destroy(): void {
     if (this.device) {
       try {
         this.device.destroy();
       } catch (e) {
-        console.warn('[TwilioService] Error destroying device:', e);
+        // Ignore destroy errors
       }
       this.device = null;
     }
@@ -441,3 +418,4 @@ class TwilioService {
 }
 
 export const twilioService = new TwilioService();
+

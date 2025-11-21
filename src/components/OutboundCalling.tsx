@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { useTwilioCalling } from '../hooks/useTwilioCalling';
+import { toast } from '../utils/toast';
+import { CallBanner } from './CallBanner';
 import './OutboundCalling.css';
 
 interface OutboundCallingProps {
@@ -7,7 +9,7 @@ interface OutboundCallingProps {
 }
 
 export const OutboundCalling: React.FC<OutboundCallingProps> = ({ companyId }) => {
-  const [customerPhone, setCustomerPhone] = useState('08162368347');
+  const [customerPhone, setCustomerPhone] = useState('08023375311');
   const [localCompanyId, setLocalCompanyId] = useState(companyId);
   
   const {
@@ -15,6 +17,7 @@ export const OutboundCalling: React.FC<OutboundCallingProps> = ({ companyId }) =
     callInfo,
     sipNumber,
     isInitialized,
+    calledPhoneNumber,
     makeCall,
     hangupCall,
     testTokenFetch,
@@ -37,8 +40,13 @@ export const OutboundCalling: React.FC<OutboundCallingProps> = ({ companyId }) =
 
     try {
       await makeCall(customerPhone);
-    } catch (error) {
-      alert(`Failed to make call: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    } catch (error: any) {
+      // Better error handling - show actual error message
+      const errorMessage = error?.message || 
+                          error?.toString() || 
+                          (typeof error === 'string' ? error : 'Unknown error');
+      alert(`Failed to make call: ${errorMessage}`);
+      console.error('Call error details:', error);
     }
   };
 
@@ -73,9 +81,21 @@ export const OutboundCalling: React.FC<OutboundCallingProps> = ({ companyId }) =
 
   const buttonStates = getButtonStates();
 
+  const isCallActive = status.status === 'calling' || status.status === 'connected';
+
   return (
     <div className="outbound-calling">
-      <div className="container">
+      {/* Call Banner - shows when call is active */}
+      {isCallActive && calledPhoneNumber && (
+        <CallBanner
+          phoneNumber={calledPhoneNumber}
+          duration={callInfo.duration}
+          status={status.status === 'connected' ? 'connected' : 'calling'}
+          onHangup={handleHangup}
+        />
+      )}
+      
+      <div className="container" style={{ marginTop: isCallActive ? '80px' : '0' }}>
         <a href="/dashboard" className="back-link">← Back to Dashboard</a>
         
         <h1>Outbound Calling</h1>
@@ -153,6 +173,19 @@ export const OutboundCalling: React.FC<OutboundCallingProps> = ({ companyId }) =
             onClick={handleTestToken}
           >
             Test Token Fetch
+          </button>
+          
+          <button
+            id="test-toast-button"
+            className="btn btn-warning"
+            onClick={() => {
+              toast.success('Test toast - Call picked up!', 5000);
+              setTimeout(() => {
+                toast.info('Test toast - Call ended', 5000);
+              }, 2000);
+            }}
+          >
+            Test Toast
           </button>
         </div>
         
