@@ -82,14 +82,16 @@ export const OutboundCalling: React.FC<OutboundCallingProps> = ({ companyId }) =
   const buttonStates = getButtonStates();
 
   const isCallActive = status.status === 'calling' || status.status === 'connected';
+  // Show banner whenever we have a phone number
+  const showBanner = calledPhoneNumber !== null;
 
   return (
     <div className="outbound-calling">
-      {/* Call Banner - shows when call is active */}
-      {isCallActive && calledPhoneNumber && (
+      {/* Call Banner - shows when call starts and hides when call ends */}
+      {showBanner && (
         <CallBanner
-          phoneNumber={calledPhoneNumber}
-          duration={callInfo.duration}
+          phoneNumber={calledPhoneNumber!}
+          duration={callInfo.duration || '00:00'}
           status={status.status === 'connected' ? 'connected' : 'calling'}
           onHangup={handleHangup}
         />

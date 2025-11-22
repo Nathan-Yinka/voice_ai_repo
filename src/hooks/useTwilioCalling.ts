@@ -34,15 +34,19 @@ export const useTwilioCalling = (companyId: string) => {
         onConnect: () => {
           setStatus({ status: 'connected' });
           updateCallInfo({ status: 'Connected' });
-          setCallStartTime(Date.now()); // Start tracking call duration
+          // Start timer only when call is actually answered
+          setCallStartTime(Date.now());
           // Show toast when call is picked up
           toast.success('Call picked up!', 3000);
         },
         onDisconnect: () => {
           setStatus({ status: 'ready' });
           updateCallInfo({ status: 'Idle', duration: '00:00' });
-          setCalledPhoneNumber(null);
-          setCallStartTime(null); // Stop tracking duration
+          // Delay clearing phone number to allow banner to stay visible briefly
+          setTimeout(() => {
+            setCalledPhoneNumber(null);
+            setCallStartTime(null);
+          }, 500);
           // Show toast when call ends
           toast.info('Call ended', 3000);
         },
@@ -73,9 +77,10 @@ export const useTwilioCalling = (companyId: string) => {
 
     try {
       setStatus({ status: 'calling' });
-      updateCallInfo({ status: 'Calling...' });
+      updateCallInfo({ status: 'Calling...', duration: '00:00' });
+      // Set phone number to show banner
       setCalledPhoneNumber(customerPhone);
-      setCallStartTime(Date.now()); // Start tracking when call is initiated
+      // Don't start timer yet - wait for call to be answered (onConnect)
       
       await twilioService.makeCall(customerPhone, sipNumber);
       // Stay in 'calling' state; we'll flip to 'connected' from onConnect
@@ -179,16 +184,18 @@ export const useTwilioCalling = (companyId: string) => {
     }
 
     // If the call is no longer active according to the server, reset UI
+    // But don't clear phone number immediately - let onDisconnect handle it
     if (!isCallActive) {
       setStatus({ status: 'ready' });
       updateCallInfo({ status: 'Idle', duration: '00:00' });
-      setCalledPhoneNumber(null);
+      // Don't clear phone number here - onDisconnect will handle it
     }
   }, [isCallActive, calledPhoneNumber, wsConnected, status.status, updateCallInfo]);
 
-  // Update call duration every second when call is active
+  // Update call duration every second when call is connected (answered)
   useEffect(() => {
-    if (!callStartTime || (status.status !== 'calling' && status.status !== 'connected')) {
+    // Only start timer when call is connected (answered), not when just calling
+    if (!callStartTime || status.status !== 'connected') {
       return;
     }
 
@@ -205,15 +212,19 @@ export const useTwilioCalling = (companyId: string) => {
 
   // Fallback UI watchdog: if the underlying call is gone, ensure UI resets
   useEffect(() => {
-      const id = window.setInterval(() => {
-        const call = twilioService.getCurrentCall();
-        if (!call && (status.status === 'calling' || status.status === 'connected')) {
-          setStatus({ status: 'ready' });
-          updateCallInfo({ status: 'Idle', duration: '00:00' });
-          setCalledPhoneNumber(null);
-          setCallStartTime(null);
-        }
-      }, 200);
+    if (status.status !== 'calling' && status.status !== 'connected') {
+      return; // Only check when in call state
+    }
+    
+    const id = window.setInterval(() => {
+      const call = twilioService.getCurrentCall();
+      if (!call && (status.status === 'calling' || status.status === 'connected')) {
+        setStatus({ status: 'ready' });
+        updateCallInfo({ status: 'Idle', duration: '00:00' });
+        // Don't clear phone number here - onDisconnect will handle it
+        setCallStartTime(null);
+      }
+    }, 500);
     return () => window.clearInterval(id);
   }, [status.status, updateCallInfo]);
 
